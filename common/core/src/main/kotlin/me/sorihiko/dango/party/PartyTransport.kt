@@ -111,3 +111,30 @@ class PartyEvent(val type: Type, val path: String, val data: JsonElement?) {
         }
     }
 }
+
+/**
+ * 房间摘要：当前线路能把开着的房间列出来时用（Firebase 分支的数据库规则不允许列目录，列不出来）。
+ */
+data class RoomSummary(
+    /** 房间码，形如 D-ABCDE */
+    val code: String,
+    /** 房主名字 */
+    val hostName: String,
+    /** 房间里的人数（含房主） */
+    val members: Int,
+    /** 正在放的歌名，没在放就是空 */
+    val track: String,
+    /** 歌手 */
+    val artists: String,
+    /** 房主现在是不是在放 */
+    val playing: Boolean,
+)
+
+/**
+ * 可选能力：能把当前服务器上开着的房间列出来。只有经服务器同步（[ServerTransport]）时才有；
+ * 界面按 `transport as? RoomBrowser` 判断，Firebase 分支照旧用房间码。
+ */
+interface RoomBrowser {
+    /** 最多返回 [limit] 个房间；拿不到返回空列表（不要抛异常） */
+    fun listRooms(limit: Int = 12): List<RoomSummary>
+}

@@ -9,6 +9,8 @@ import me.sorihiko.dango.party.ServerTransport
 import me.sorihiko.dango.party.ListenParty
 import me.sorihiko.dango.party.PartyProxy
 import me.sorihiko.dango.party.PartyTransport
+import me.sorihiko.dango.party.RoomBrowser
+import me.sorihiko.dango.party.RoomSummary
 import me.sorihiko.dango.platform.Keys
 import me.sorihiko.dango.ui.LayoutBounds
 import me.sorihiko.dango.ui.ShapeStyle
@@ -29,6 +31,10 @@ internal class PartyPage(private val screen: MusicScreen) {
     var proxyRect = LayoutBounds()
         private set
     private var copiedAt = 0L
+    /** 服务器上开着的房间（经服务器同步时才有；由后台线程刷新） */
+    private var rooms: List<RoomSummary> = emptyList()
+    private var roomsAt = 0L
+    private var roomsFetching = false
 
     fun draw(area: LayoutBounds) {
         val ctx = ui.ctx
@@ -65,27 +71,32 @@ internal class PartyPage(private val screen: MusicScreen) {
         if (role == ListenParty.Role.NONE) {
             ui.pill(LayoutBounds(x, y, 190f, 38f), RED, if (ListenParty.busy) I18n.text("Working...") else I18n.text("Create a room"), "♬") { ListenParty.create() }
             y += 62f
-            ui.text(I18n.text("OR JOIN WITH A ROOM CODE"), x, y, 10f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
-            y += 18f
-            codeRect = LayoutBounds(x, y, 190f, 38f)
-            ui.card(codeRect, if (codeFocused) Theme.CARD_HOVER else Theme.CARD, 12f)
-            if (codeFocused) ctx.drawShape(codeRect, ShapeStyle(Color(0f, 0f, 0f, 0f), 12f, 1f, RED))
-            val caret = if (codeFocused && caretVisible()) "|" else ""
-            if (codeInput.isEmpty() && !codeFocused) {
-                ui.text(I18n.text("ROOM CODE"), codeRect.x + 14f, codeRect.y + 12f, 14f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
+            if (viaServer) {
+                // 经服务器同步：直接列出这台服务器上开着的房间，点一下就进
+                y = drawRoomList(x, y)
             } else {
-                ui.text(codeInput + caret, codeRect.x + 14f, codeRect.y + 10f, 18f, Theme.TEXT_PRIMARY, Theme.FONT_DISPLAY)
+                ui.text(I18n.text("OR JOIN WITH A ROOM CODE"), x, y, 10f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
+                y += 18f
+                codeRect = LayoutBounds(x, y, 190f, 38f)
+                ui.card(codeRect, if (codeFocused) Theme.CARD_HOVER else Theme.CARD, 12f)
+                if (codeFocused) ctx.drawShape(codeRect, ShapeStyle(Color(0f, 0f, 0f, 0f), 12f, 1f, RED))
+                val caret = if (codeFocused && caretVisible()) "|" else ""
+                if (codeInput.isEmpty() && !codeFocused) {
+                    ui.text(I18n.text("ROOM CODE"), codeRect.x + 14f, codeRect.y + 12f, 14f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
+                } else {
+                    ui.text(codeInput + caret, codeRect.x + 14f, codeRect.y + 10f, 18f, Theme.TEXT_PRIMARY, Theme.FONT_DISPLAY)
+                }
+                ui.hits += codeRect to {
+                    codeFocused = true
+                    screen.top.searchFocused = false
+                    screen.tracks.filterFocused = false
+                }
+                ui.pill(LayoutBounds(codeRect.right + 10f, y, 90f, 38f), Color(1f, 1f, 1f, 0.12f), I18n.text("Join")) {
+                    codeFocused = false
+                    ListenParty.join(codeInput)
+                }
+                y += 56f
             }
-            ui.hits += codeRect to {
-                codeFocused = true
-                screen.top.searchFocused = false
-                screen.tracks.filterFocused = false
-            }
-            ui.pill(LayoutBounds(codeRect.right + 10f, y, 90f, 38f), Color(1f, 1f, 1f, 0.12f), I18n.text("Join")) {
-                codeFocused = false
-                ListenParty.join(codeInput)
-            }
-            y += 56f
             y = drawConnection(x, y)
         } else {
             ui.text(I18n.text("ROOM CODE"), x, y, 10f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
@@ -164,6 +175,46 @@ internal class PartyPage(private val screen: MusicScreen) {
      * 连接方式（只管一起听歌）：跟随系统代理 / 直连 / 手动。不在房间里时才能改，改了下一个请求就生效。
      * 系统代理在后台检测，这里只显示缓存的结果。
      */
+    /** 房间列表：后台每 3 秒刷一次，绘制时只读缓存（渲染线程不能卡在网络上） */
+    private fun drawRoomList(x: Float, top: Float): Float {
+        var y = top
+        val now = System.currentTimeMillis()
+        if (now - roomsAt > 3_000L && !roomsFetching) {
+            roomsFetching = true
+            Thread({
+                val fresh = try {
+                    (ServerTransport as RoomBrowser).listRooms(12)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                rooms = fresh
+                roomsAt = System.currentTimeMillis()
+                roomsFetching = false
+            }, "Dango-RoomList").apply { isDaemon = true }.start()
+        }
+        ui.text(I18n.text("ROOMS ON THIS SERVER"), x, y, 10f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)
+        y += 18f
+        if (rooms.isEmpty()) {
+            ui.text(I18n.text("No open rooms yet - create one and share the code"), x, y, 11f, Theme.TEXT_SECONDARY, Theme.FONT_MEDIUM)
+            return y + 24f
+        }
+        // 只列得下几行就列几行，别把下面的连接方式挤出页面
+        for (room in rooms.take(4)) {
+            val row = LayoutBounds(x, y, 320f, 36f)
+            ui.card(row, Theme.CARD, 10f)
+            val head = room.hostName + " · " + I18n.format("%d in room", room.members)
+            ui.text(ui.trim(head, 190f, 12f), row.x + 12f, row.y + 6f, 12f, Theme.TEXT_PRIMARY, Theme.FONT_MEDIUM)
+            val line = if (room.track.isEmpty()) I18n.text("No song yet")
+                else (if (room.playing) "▶ " else "❙❙ ") + room.track + if (room.artists.isEmpty()) "" else " · " + room.artists
+            ui.text(ui.trim(line, 190f, 10f), row.x + 12f, row.y + 21f, 10f, Theme.TEXT_SECONDARY)
+            ui.pill(LayoutBounds(row.right - 74f, row.y + 7f, 62f, 22f), Color(1f, 1f, 1f, 0.12f), I18n.text("Join")) {
+                ListenParty.join(room.code)
+            }
+            ui.hits += row to { ListenParty.join(room.code) }
+            y += 42f
+        }
+        return y + 4f
+    }
     private fun drawConnection(x: Float, top: Float): Float {
         var y = top
         ui.text(I18n.text("CONNECTION"), x, y, 10f, Theme.TEXT_TERTIARY, Theme.FONT_SEMIBOLD)

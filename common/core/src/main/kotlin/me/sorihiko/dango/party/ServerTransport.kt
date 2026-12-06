@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 和 [Firebase] 一样的读写 / 监听方式，[ListenParty] 不用区分；不用 Firebase、不用代理。
  * 每次进服务器先打个招呼（[ready]），服务器有这个 mod、版本对得上才用它。
  */
-object ServerTransport : PartyTransport {
+object ServerTransport : PartyTransport, RoomBrowser {
 
     private const val TIMEOUT_MS = 5_000L
     /** 打招呼等多久：局域网很快；服务器没有这个 mod 时（1.8.9 发之前看不出来）不要让人干等 */
@@ -147,6 +147,25 @@ object ServerTransport : PartyTransport {
     override fun patch(path: String, value: JsonElement): JsonElement? = op("patch", path, value)?.let { it.get("value") ?: JsonPrimitive(true) }
 
     override fun delete(path: String): Boolean = op("delete", path) != null
+    /** 扩展协议：列出当前服务器上开着的房间（服务端实现了 list op 才有内容） */
+    override fun listRooms(limit: Int): List<RoomSummary> {
+        val r = request(JsonObject().apply {
+            addProperty("op", "list")
+            addProperty("limit", limit)
+        }, 3_000L) ?: return emptyList()
+        val arr = r.get("rooms") as? com.google.gson.JsonArray ?: return emptyList()
+        return arr.mapNotNull { it as? JsonObject }.mapNotNull { o ->
+            val code = o.get("code")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+            RoomSummary(
+                code = code,
+                hostName = o.get("hostName")?.takeIf { it.isJsonPrimitive }?.asString ?: "?",
+                members = o.get("members")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                track = o.get("track")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                artists = o.get("artists")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                playing = o.get("playing")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+            )
+        }
+    }
 
     override fun listen(path: String, onEvent: (PartyEvent) -> Unit): () -> Unit {
         val sub = subs.incrementAndGet()
