@@ -169,6 +169,35 @@ internal object PartyServer {
                     if (tryWrite(uid, path, { write(path, null) }, now)) changed += path
                     else reply.addProperty("status", 403)
                 }
+                "list" -> {
+                    // 扩展：把开着的房间列出来（局域网让朋友点选，不用房主念房间码）；
+                    // 房主 90 秒没心跳的房间不显示，免得列表里全是幽灵房
+                    val limit = (msg.get("limit")?.takeIf { it.isJsonPrimitive }?.asInt ?: 12).coerceIn(1, 24)
+                    val roomsOut = com.google.gson.JsonArray()
+                    (root.get("rooms") as? JsonObject)?.let { rooms ->
+                        for ((roomCode, value) in rooms.entrySet()) {
+                            if (roomsOut.size() >= limit) break
+                            val room = value as? JsonObject ?: continue
+                            val host = room.get("host")?.takeIf { it.isJsonPrimitive }?.asString
+                            val seen = ((room.get("members") as? JsonObject)?.get(host ?: "") as? JsonObject)
+                                ?.get("lastSeen")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                            if (now - seen > 90_000L) continue
+                            val item = JsonObject()
+                            item.addProperty("code", roomCode)
+                            item.addProperty("hostName", room.get("hostName")?.takeIf { it.isJsonPrimitive }?.asString ?: "?")
+                            item.addProperty("members", (room.get("members") as? JsonObject)?.entrySet()?.size ?: 0)
+                            item.addProperty("memberControl", room.get("memberControl")?.takeIf { it.isJsonPrimitive }?.asBoolean == true)
+                            (room.get("state") as? JsonObject)?.let { st ->
+                                item.addProperty("track", st.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "")
+                                item.addProperty("artists", st.get("artists")?.takeIf { it.isJsonPrimitive }?.asString ?: "")
+                                item.addProperty("playing", st.get("playing")?.takeIf { it.isJsonPrimitive }?.asBoolean == true)
+                                item.addProperty("pos", st.get("pos")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L)
+                            }
+                            roomsOut.add(item)
+                        }
+                    }
+                    reply.add("rooms", roomsOut)
+                }
                 "listen" -> {
                     val sub = msg.get("sub")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
                     listeners.removeAll { it.player == player && it.sub == sub }
